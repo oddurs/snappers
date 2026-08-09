@@ -1,4 +1,4 @@
-import { WATERLINE, BEAM_APEX } from "./scene3d";
+import { WATERLINE, BEAM_APEX, BOWL_ETA, BOWL_THICK, BOWL_COLLAR } from "./scene3d";
 
 // Each filter is a concept, not a colour tweak: a scene with its own technique.
 // Every one implements `vec4 filterFrag(vec2 uv)` against the prelude in gl.ts.
@@ -44,6 +44,32 @@ vec4 filterFrag(vec2 uv) { return sampleVid(uv); }
     scene: "fish",
     headScale: 2.1,
     body: `
+// gravel resting on the collar, and kelp swaying up from it
+vec3 bedAndKelp(vec2 cp, vec3 col, float inWater) {
+  float bedTop = ${BOWL_COLLAR.toFixed(2)} + 0.20 + 0.035 * noise21(vec2(cp.x * 9.0, 0.0));
+  float bed = smoothstep(bedTop, bedTop - 0.05, cp.y) * inWater;
+  if (bed > 0.001) {
+    // pebbles: cheap cellular shading so it isn't a flat band
+    vec2 g = cp * vec2(26.0, 26.0);
+    float pebble = noise21(floor(g) + 0.5);
+    vec3 grit = mix(vec3(0.12, 0.16, 0.19), vec3(0.42, 0.44, 0.40), pebble);
+    grit *= 0.7 + 0.5 * noise21(g * 2.0);
+    col = mix(col, grit, bed * 0.92);
+  }
+  for (int i = 0; i < 3; i++) {
+    float fi = float(i);
+    float root = -0.34 + fi * 0.34;
+    float h = 0.62 + 0.16 * fi;
+    float t = clamp((cp.y - (bedTop - 0.04)) / h, 0.0, 1.0);
+    float sway = sin(uTime * 1.1 + fi * 2.0 + t * 2.6) * 0.10 * t * t;
+    float w = 0.030 * (1.0 - t * 0.75);
+    float blade = smoothstep(w, w * 0.25, abs(cp.x - (root + sway)));
+    blade *= step(0.0, t) * (1.0 - step(1.0, t)) * inWater;
+    col = mix(col, mix(vec3(0.05, 0.34, 0.16), vec3(0.24, 0.72, 0.34), t), blade * 0.85);
+  }
+  return col;
+}
+
 vec4 filterFrag(vec2 uv) {
   vec2 asp = vec2(uRes.x / uRes.y, 1.0);
   vec2 p = (uv - uFace) * asp;
@@ -52,16 +78,22 @@ vec4 filterFrag(vec2 uv) {
   if (uFaceOn < 0.01 || d2 >= R * R) return sampleVid(uv);
 
   float k = sqrt(d2) / R;
+  vec2 cp = p / R;
   vec3 N = normalize(vec3(p, sqrt(max(0.0, R * R - d2))));
   vec3 V = vec3(0.0, 0.0, 1.0);
   vec3 I = -V;
 
+  // The bowl is open at the bottom, where it rests on your shoulders. Below the
+  // collar you are outside the glass, so the water optics fade out there.
+  float collar = ${BOWL_COLLAR.toFixed(2)};
+  float inWater = smoothstep(collar - 0.06, collar + 0.08, cp.y);
+
   // Snell's law, slightly different index per channel -> chromatic fringing
-  float eta = mix(1.0, 0.755, uFaceOn);
-  float thick = R * 0.62;
-  vec3 Tr = refract(I, N, eta * 0.994);
+  float eta = mix(1.0, ${BOWL_ETA.toFixed(3)}, uFaceOn * inWater);
+  float thick = R * ${BOWL_THICK.toFixed(2)};
+  vec3 Tr = refract(I, N, eta * 0.993);
   vec3 Tg = refract(I, N, eta);
-  vec3 Tb = refract(I, N, eta * 1.006);
+  vec3 Tb = refract(I, N, eta * 1.007);
   vec2 wob = 0.004 * (1.0 - k) *
     vec2(sin(uTime * 2.2 + uv.y * 34.0), cos(uTime * 1.8 + uv.x * 34.0));
   vec2 orr = Tr.xy * (thick / max(0.35, -Tr.z)) / asp + wob;
@@ -74,10 +106,12 @@ vec4 filterFrag(vec2 uv) {
     sampleVid(uv + ob).b
   );
 
-  // the tank isn't quite full: a rippling water surface sits near the top
-  vec2 cp = p / R;
-  float surf = ${WATERLINE.toFixed(2)} + 0.035 * sin(cp.x * 7.0 + uTime * 1.3)
-                         + 0.018 * sin(cp.x * 13.0 - uTime * 2.1);
+  // Water surface, sloshing: uSlosh carries the spring-damped tilt from your
+  // head movement, so the line lags a turn and rocks back after you stop.
+  float surf = ${WATERLINE.toFixed(2)} + uSlosh.x * cp.x * 1.15 + uSlosh.y
+             + 0.030 * sin(cp.x * 7.0 + uTime * 1.3)
+             + 0.016 * sin(cp.x * 13.0 - uTime * 2.1)
+             + abs(uSlosh.x) * 0.09 * sin(cp.x * 17.0 - uTime * 5.0);
   float below = smoothstep(surf + 0.015, surf - 0.015, cp.y);
 
   // faint mirror of the scene in the underside of the surface
@@ -85,17 +119,20 @@ vec4 filterFrag(vec2 uv) {
   vec2 ruv = vec2(uv.x, uFace.y + R * (2.0 * surf - cp.y)) + og;
   col = mix(col, sampleVid(ruv).rgb * vec3(0.7, 0.9, 1.0), nearSurf);
 
-  col = mix(col, vec3(0.30, 0.68, 0.75), uFaceOn * 0.16 * (0.55 + 0.45 * k) * below);
+  float wet = below * inWater;
+  col = mix(col, vec3(0.30, 0.68, 0.75), uFaceOn * 0.16 * (0.55 + 0.45 * k) * wet);
 
   float ca = caustics(cp * 1.5 + vec2(0.0, uTime * 0.03), uTime);
-  col += ca * vec3(0.5, 1.0, 1.05) * 0.42 * uFaceOn * below *
+  col += ca * vec3(0.5, 1.0, 1.05) * 0.42 * uFaceOn * wet *
          (0.4 + 0.6 * smoothstep(-0.5, 0.9, cp.y));
 
   float shaft = pow(max(0.0, 0.5 + 0.5 * sin((cp.x * 3.0 - cp.y * 1.1) * 5.0 + uTime * 0.5)), 7.0);
-  col += shaft * below * smoothstep(-0.3, 1.0, cp.y) * (1.0 - 0.6 * k) *
+  col += shaft * wet * smoothstep(-0.3, 1.0, cp.y) * (1.0 - 0.6 * k) *
          vec3(0.4, 0.8, 0.85) * 0.25;
 
-  col += exp(-pow((cp.y - surf) / 0.022, 2.0)) * vec3(0.55, 0.92, 1.0) * 0.8 * uFaceOn;
+  col = bedAndKelp(cp, col, wet);
+
+  col += exp(-pow((cp.y - surf) / 0.022, 2.0)) * vec3(0.55, 0.92, 1.0) * 0.8 * uFaceOn * inWater;
 
   // Fresnel: the glass turns mirror-like at grazing angles
   float fres = pow(1.0 - max(dot(N, V), 0.0), 4.0);
@@ -106,8 +143,21 @@ vec4 filterFrag(vec2 uv) {
   vec3 H2 = normalize(normalize(vec3(0.5, -0.45, 0.7)) + V);
   col += uFaceOn * pow(max(dot(N, H1), 0.0), 120.0) * 2.2;
   col += uFaceOn * pow(max(dot(N, H2), 0.0), 90.0) * vec3(0.6, 0.9, 1.0) * 0.9;
-  col += uFaceOn * smoothstep(0.93, 0.995, k) * (1.0 - smoothstep(0.995, 1.0, k)) *
-         vec3(0.5, 0.85, 1.0) * 1.0;
+
+  // Glass has thickness: an inner wall just inside the outer one, with the
+  // green-dark body of the glass between them and a bright bead on each edge.
+  float outerEdge = smoothstep(0.955, 0.995, k) * (1.0 - smoothstep(0.995, 1.0, k));
+  float innerEdge = smoothstep(0.885, 0.925, k) * (1.0 - smoothstep(0.925, 0.955, k));
+  float wall = smoothstep(0.90, 0.955, k) * (1.0 - smoothstep(0.99, 1.0, k));
+  col = mix(col, vec3(0.06, 0.20, 0.22), wall * 0.55);
+  col += (outerEdge * 1.5 + innerEdge * 0.7) * vec3(0.55, 0.88, 1.0);
+
+  // The lip of the opening: a rolled glass collar resting on your shoulders.
+  float lip = exp(-pow((cp.y - collar) / 0.055, 2.0));
+  float lipShape = lip * smoothstep(1.0, 0.62, abs(cp.x));
+  col = mix(col, vec3(0.10, 0.26, 0.30), lipShape * 0.45);
+  col += lipShape * vec3(0.6, 0.92, 1.0) *
+         (0.5 + 0.9 * exp(-pow((cp.y - collar - 0.035) / 0.016, 2.0)));
 
   return vec4(mix(sampleVid(uv).rgb, col, smoothstep(1.0, 0.985, k)), 1.0);
 }

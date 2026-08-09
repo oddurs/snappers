@@ -6,6 +6,12 @@ export const FOV_Y = (50 * Math.PI) / 180;
 /** Water surface height inside the dome, in dome-radius units above centre.
  *  The glass shader draws the surface; the scene pops bubbles at it. */
 export const WATERLINE = 0.62;
+/** Glass/water optics, shared by the bowl shader and everything drawn inside
+ *  it. They must match or the fish stop agreeing with the water. */
+export const BOWL_ETA = 0.7;
+export const BOWL_THICK = 0.86; // × bowl radius
+/** Height of the bowl's opening, where the glass meets your neck. */
+export const BOWL_COLLAR = -0.66;
 /** Saucer height above the face, in face radii. The abducted shader puts the
  *  beam apex here, so the cone lines up with the ship. */
 export const BEAM_APEX = 2.15;
@@ -254,6 +260,34 @@ function buildHeliMesh() {
 
 // ---------- shaders ----------
 
+// Inverse of the bowl's refraction: nudges a clip-space position so the object
+// lands where the glass would show it. Applied per vertex, so a fish crossing
+// the lens stretches and swells exactly like the face behind it.
+const VS_LENS = `
+uniform vec2 uRes;
+uniform vec2 uDomeC;
+uniform float uDomeR;
+
+vec4 throughGlass(vec4 clip) {
+  if (uDomeR <= 0.0 || clip.w <= 0.0) return clip;
+  vec2 asp = vec2(uRes.x / uRes.y, 1.0);
+  vec2 suv = (clip.xy / clip.w) * 0.5 + 0.5;
+  vec2 p = (suv - uDomeC) * asp;
+  float d2 = dot(p, p);
+  if (d2 >= uDomeR * uDomeR) return clip;
+  vec3 N = normalize(vec3(p, sqrt(max(0.0, uDomeR * uDomeR - d2))));
+  vec3 T = refract(vec3(0.0, 0.0, -1.0), N, ${BOWL_ETA});
+  vec2 off = T.xy * ((uDomeR * ${BOWL_THICK}) / max(0.35, -T.z)) / asp;
+  // Full strength through the middle — that's the fun part, fish swelling as
+  // they pass your face — but eased off near the rim, where the true mapping
+  // is so steep it tears a fish into a smear.
+  float k = sqrt(d2) / uDomeR;
+  suv -= off * 0.8 * (1.0 - smoothstep(0.55, 0.98, k));
+  clip.xy = (suv - 0.5) * 2.0 * clip.w;
+  return clip;
+}
+`;
+
 const FISH_VS = `#version 300 es
 layout(location=0) in vec3 aPos;
 layout(location=1) in vec3 aNormal;
@@ -266,6 +300,7 @@ uniform mat4 uProj;
 uniform mat4 uModel;
 uniform float uPhase;
 uniform float uAmp;
+${VS_LENS}
 
 out vec3 vNormal;
 out vec3 vViewPos;
@@ -287,7 +322,7 @@ void main() {
   vT = aAux.x;
   vFin = aAux.y;
   vLocalY = aPos.y;
-  gl_Position = uProj * wp;
+  gl_Position = throughGlass(uProj * wp);
 }`;
 
 // Shared by fish and point sprites: hides anything that is both behind the
@@ -298,10 +333,26 @@ uniform float uHasMask;
 uniform vec2 uTexScale;
 uniform float uMirror;
 uniform float uHeadZ;
+uniform vec2 uDomeC;
+uniform float uDomeR;
+
+// Where the glass pulls its content from. Inside the bowl your head is drawn
+// magnified, so the mask has to be read through the same lens or the fish would
+// disappear behind a silhouette that isn't where you can see it.
+vec2 glassSample(vec2 suv) {
+  if (uDomeR <= 0.0) return suv;
+  vec2 asp = vec2(uRes.x / uRes.y, 1.0);
+  vec2 p = (suv - uDomeC) * asp;
+  float d2 = dot(p, p);
+  if (d2 >= uDomeR * uDomeR) return suv;
+  vec3 N = normalize(vec3(p, sqrt(max(0.0, uDomeR * uDomeR - d2))));
+  vec3 T = refract(vec3(0.0, 0.0, -1.0), N, ${BOWL_ETA});
+  return suv + T.xy * ((uDomeR * ${BOWL_THICK}) / max(0.35, -T.z)) / asp;
+}
 
 float personAt(vec2 suv) {
   if (uHasMask < 0.5) return 0.0;
-  vec2 t = suv;
+  vec2 t = glassSample(suv);
   if (uMirror > 0.5) t.x = 1.0 - t.x;
   t = (t - 0.5) * uTexScale + 0.5;
   if (t.x < 0.0 || t.x > 1.0 || t.y < 0.0 || t.y > 1.0) return 0.0;
@@ -331,8 +382,6 @@ uniform vec2 uRes;
 uniform vec3 uColorA;
 uniform vec3 uColorB;
 uniform vec3 uWater;
-uniform vec2 uDomeC;
-uniform float uDomeR;
 uniform float uHeadR;
 uniform float uAlpha;
 ${OCCLUSION}
@@ -588,6 +637,7 @@ layout(location=1) in vec3 aAttr; // size, alpha, unused
 
 uniform mat4 uProj;
 uniform float uPixPerWorld;
+${VS_LENS}
 
 out float vAlpha;
 out float vViewZ;
@@ -596,7 +646,7 @@ out float vSizePx;
 void main() {
   vAlpha = aAttr.y;
   vViewZ = aPos.z;
-  gl_Position = uProj * vec4(aPos, 1.0);
+  gl_Position = throughGlass(uProj * vec4(aPos, 1.0));
   vSizePx = clamp(aAttr.x * uPixPerWorld / max(-aPos.z, 0.1), 1.0, 64.0);
   gl_PointSize = vSizePx;
 }`;
@@ -672,10 +722,12 @@ interface FishDef {
   bubbly: number;
 }
 
+// Sizes allow for the glass: anything crossing the middle of the bowl is
+// magnified by the water, so they are modelled smaller than they read.
 const FISH: FishDef[] = [
-  { colorA: [1.0, 0.45, 0.06], colorB: [1.0, 0.88, 0.6], size: 0.50, orbit: 0.62, speed: 1.05, phase: 0.9, tilt: 0.22, az: 0.1, bubbly: 1.8 },
-  { colorA: [0.22, 0.58, 1.0], colorB: [0.85, 0.95, 1.0], size: 0.34, orbit: 0.70, speed: -0.78, phase: 3.7, tilt: -0.35, az: 0.9, bubbly: 0.6 },
-  { colorA: [1.0, 0.8, 0.12], colorB: [1.0, 0.98, 0.82], size: 0.26, orbit: 0.55, speed: 1.45, phase: 5.3, tilt: 0.55, az: -0.6, bubbly: 0.4 },
+  { colorA: [1.0, 0.45, 0.06], colorB: [1.0, 0.88, 0.6], size: 0.38, orbit: 0.58, speed: 1.05, phase: 0.9, tilt: 0.22, az: 0.1, bubbly: 1.8 },
+  { colorA: [0.22, 0.58, 1.0], colorB: [0.85, 0.95, 1.0], size: 0.27, orbit: 0.66, speed: -0.78, phase: 3.7, tilt: -0.35, az: 0.9, bubbly: 0.6 },
+  { colorA: [1.0, 0.8, 0.12], colorB: [1.0, 0.98, 0.82], size: 0.21, orbit: 0.50, speed: 1.45, phase: 5.3, tilt: 0.55, az: -0.6, bubbly: 0.4 },
 ];
 
 interface Bubble {
@@ -795,6 +847,8 @@ export class Scene3D {
     headZ: 0,
     alpha: 0,
     pixPerWorld: 1,
+    domeC: [0, 0] as [number, number],
+    domeR: 0,
   };
   private pendingTexScale: [number, number] = [1, 1];
   private pendingMirror = false;
@@ -813,7 +867,7 @@ export class Scene3D {
       this.saucerU[n] = gl.getUniformLocation(this.saucerProg, n);
     }
 
-    const pointNames = ["uProj", "uPixPerWorld", "uRes", "uMask", "uHasMask", "uTexScale", "uMirror", "uHeadZ"];
+    const pointNames = ["uProj", "uPixPerWorld", "uRes", "uMask", "uHasMask", "uTexScale", "uMirror", "uHeadZ", "uDomeC", "uDomeR"];
     for (const n of [...pointNames, "uColor", "uGain"]) {
       this.moteU[n] = gl.getUniformLocation(this.moteProg, n);
     }
@@ -879,7 +933,7 @@ export class Scene3D {
 
     // --- city: instanced towers ---
     this.buildingProg = this.link(BUILDING_VS, BUILDING_FS);
-    for (const n of ["uProj", "uRes", "uTime", "uAlpha", "uMask", "uHasMask", "uTexScale", "uMirror", "uHeadZ"]) {
+    for (const n of ["uProj", "uRes", "uTime", "uAlpha", "uMask", "uHasMask", "uTexScale", "uMirror", "uHeadZ", "uDomeC", "uDomeR"]) {
       this.buildingU[n] = gl.getUniformLocation(this.buildingProg, n);
     }
     const box = buildBoxMesh();
@@ -908,7 +962,7 @@ export class Scene3D {
 
     // --- city: helicopters ---
     this.heliProg = this.link(HELI_VS, HELI_FS);
-    for (const n of ["uProj", "uModel", "uSpin", "uRes", "uTime", "uAlpha", "uBlink", "uMask", "uHasMask", "uTexScale", "uMirror", "uHeadZ"]) {
+    for (const n of ["uProj", "uModel", "uSpin", "uRes", "uTime", "uAlpha", "uBlink", "uMask", "uHasMask", "uTexScale", "uMirror", "uHeadZ", "uDomeC", "uDomeR"]) {
       this.heliU[n] = gl.getUniformLocation(this.heliProg, n);
     }
     const heli = buildHeliMesh();
@@ -1224,6 +1278,8 @@ export class Scene3D {
     gl.uniform2f(this.moteU.uTexScale, p.texScale[0], p.texScale[1]);
     gl.uniform1f(this.moteU.uMirror, p.mirror ? 1 : 0);
     gl.uniform1f(this.moteU.uHeadZ, center[2]);
+    gl.uniform2f(this.moteU.uDomeC, p.headX, p.headY);
+    gl.uniform1f(this.moteU.uDomeR, p.headR);
     gl.uniform3f(this.moteU.uColor, 0.82, 1.0, 0.94);
     gl.uniform1f(this.moteU.uGain, 0.45);
     gl.drawArrays(gl.POINTS, 0, o / 6);
@@ -1235,6 +1291,8 @@ export class Scene3D {
       headZ: center[2],
       alpha: p.alpha,
       pixPerWorld,
+      domeC: [p.headX, p.headY] as [number, number],
+      domeR: p.headR,
     };
     this.pendingTexScale = p.texScale;
     this.pendingMirror = p.mirror;
@@ -1287,6 +1345,8 @@ export class Scene3D {
     gl.uniform2f(this.bubbleU.uTexScale, this.pendingTexScale[0], this.pendingTexScale[1]);
     gl.uniform1f(this.bubbleU.uMirror, this.pendingMirror ? 1 : 0);
     gl.uniform1f(this.bubbleU.uHeadZ, this.pending.headZ);
+    gl.uniform2f(this.bubbleU.uDomeC, this.pending.domeC[0], this.pending.domeC[1]);
+    gl.uniform1f(this.bubbleU.uDomeR, this.pending.domeR);
     gl.drawArrays(gl.POINTS, 0, o / 6);
 
     this.restoreState();
@@ -1351,6 +1411,8 @@ export class Scene3D {
     gl.uniform2f(this.buildingU.uTexScale, p.texScale[0], p.texScale[1]);
     gl.uniform1f(this.buildingU.uMirror, p.mirror ? 1 : 0);
     gl.uniform1f(this.buildingU.uHeadZ, center[2]);
+    gl.uniform2f(this.buildingU.uDomeC, 0, 0);
+    gl.uniform1f(this.buildingU.uDomeR, 0);
     gl.drawElementsInstanced(gl.TRIANGLES, this.buildingCount, gl.UNSIGNED_SHORT, 0, TOWERS.length);
 
     // helicopters hold a nervous orbit, and break formation when you roar
@@ -1366,6 +1428,8 @@ export class Scene3D {
     gl.uniform1f(this.heliU.uMirror, p.mirror ? 1 : 0);
     gl.uniform1f(this.heliU.uHeadZ, center[2]);
     gl.uniform1f(this.heliU.uSpin, p.time * 34);
+    gl.uniform2f(this.heliU.uDomeC, 0, 0);
+    gl.uniform1f(this.heliU.uDomeR, 0);
 
     for (let i = 0; i < 5; i++) {
       const th = this.t * (0.5 + i * 0.06) + i * 1.32;
@@ -1432,6 +1496,8 @@ export class Scene3D {
     gl.uniform2f(this.moteU.uTexScale, p.texScale[0], p.texScale[1]);
     gl.uniform1f(this.moteU.uMirror, p.mirror ? 1 : 0);
     gl.uniform1f(this.moteU.uHeadZ, center[2]);
+    gl.uniform2f(this.moteU.uDomeC, 0, 0);
+    gl.uniform1f(this.moteU.uDomeR, 0);
     gl.uniform3f(this.moteU.uColor, 1.0, 0.62, 0.28);
     gl.uniform1f(this.moteU.uGain, 0.9);
     gl.drawArrays(gl.POINTS, 0, o / 6);
@@ -1521,6 +1587,8 @@ export class Scene3D {
     gl.uniform2f(this.moteU.uTexScale, p.texScale[0], p.texScale[1]);
     gl.uniform1f(this.moteU.uMirror, p.mirror ? 1 : 0);
     gl.uniform1f(this.moteU.uHeadZ, center[2]);
+    gl.uniform2f(this.moteU.uDomeC, 0, 0);
+    gl.uniform1f(this.moteU.uDomeR, 0);
     gl.uniform3f(this.moteU.uColor, 0.55, 1.0, 0.65);
     gl.uniform1f(this.moteU.uGain, 1.4);
     gl.drawArrays(gl.POINTS, 0, o / 6);

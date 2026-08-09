@@ -26,6 +26,7 @@ uniform vec2 uMouth;     // mouth center, canvas uv (y up)
 uniform float uMouthOpen;// 0..1 jaw-open amount
 uniform vec4 uEyes;      // eye centers: (x0, y0, x1, y1), canvas uv (y up)
 uniform float uTestCard; // dev aid: swap the camera for a calibration grid
+uniform vec2 uSlosh;     // water tilt (x) and bob (y), lagging your head
 uniform sampler2D uMask; // person segmentation, alpha = confidence
 uniform float uHasMask;
 
@@ -219,7 +220,7 @@ export class GLRenderer {
     }
 
     const locs: CompiledProgram["locs"] = {};
-    for (const name of ["uTex", "uRes", "uTexScale", "uTime", "uMirror", "uFace", "uFaceR", "uFaceOn", "uMouth", "uMouthOpen", "uEyes", "uTestCard", "uMask", "uHasMask"]) {
+    for (const name of ["uTex", "uRes", "uTexScale", "uTime", "uMirror", "uFace", "uFaceR", "uFaceOn", "uMouth", "uMouthOpen", "uEyes", "uTestCard", "uMask", "uHasMask", "uSlosh"]) {
       locs[name] = gl.getUniformLocation(prog, name);
     }
     const compiled = { prog, locs };
@@ -241,7 +242,13 @@ export class GLRenderer {
     video: HTMLVideoElement,
     filterId: string,
     filterBody: string,
-    opts: { time: number; mirror: boolean; face: FaceUniform; testCard?: boolean }
+    opts: {
+      time: number;
+      mirror: boolean;
+      face: FaceUniform;
+      testCard?: boolean;
+      slosh?: [number, number];
+    }
   ) {
     const gl = this.gl;
     const { canvas } = this;
@@ -274,6 +281,7 @@ export class GLRenderer {
     gl.uniform1f(locs.uTestCard, opts.testCard ? 1 : 0);
     gl.uniform1i(locs.uMask, 1);
     gl.uniform1f(locs.uHasMask, this.hasMask ? 1 : 0);
+    gl.uniform2f(locs.uSlosh, opts.slosh?.[0] ?? 0, opts.slosh?.[1] ?? 0);
 
     gl.bindVertexArray(this.vao);
     gl.disable(gl.DEPTH_TEST);

@@ -58,6 +58,25 @@ const face = {
   eyes: [0.46, 0.66, 0.54, 0.66] as [number, number, number, number],
 };
 
+// Water in the bowl, as a spring-damper driven by how fast your head moves.
+// It lags into a turn and rocks back once you stop, which is most of why the
+// bowl reads as a container of liquid rather than a lens.
+const slosh = { x: 0, y: 0, vx: 0, vy: 0, px: 0.5, py: 0.6 };
+
+function updateSlosh(dt: number) {
+  const dx = (face.x - slosh.px) / Math.max(dt, 1e-3);
+  const dy = (face.y - slosh.py) / Math.max(dt, 1e-3);
+  slosh.px = face.x;
+  slosh.py = face.y;
+  // head velocity kicks the surface; the spring pulls it level again
+  slosh.vx += (dx * 0.9 - slosh.x * 26) * dt;
+  slosh.vy += (dy * 0.5 - slosh.y * 30) * dt;
+  slosh.vx *= Math.exp(-dt * 3.4);
+  slosh.vy *= Math.exp(-dt * 4.0);
+  slosh.x = Math.max(-0.35, Math.min(0.35, slosh.x + slosh.vx * dt));
+  slosh.y = Math.max(-0.2, Math.min(0.2, slosh.y + slosh.vy * dt));
+}
+
 const NO_FACE = {
   x: 0.5, y: 0.5, r: 0, on: 0,
   mouthX: 0.5, mouthY: 0.5, mouthOpen: 0,
@@ -214,6 +233,7 @@ function frame(t: number) {
     } else if (tracker.ready) {
       updateFace(dt);
     }
+    updateSlosh(dt);
   }
 
   if (filter.mask && person.ready && !fakeFace) person.update(video);
@@ -229,6 +249,7 @@ function frame(t: number) {
     mirror: facing === "user",
     face: filter.face ? face : NO_FACE,
     testCard,
+    slosh: [slosh.x, slosh.y],
   });
 
   if (filter.scene && face.on > 0.01) {
