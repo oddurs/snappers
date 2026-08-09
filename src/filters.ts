@@ -7,7 +7,7 @@ import { WATERLINE, BEAM_APEX } from "./scene3d";
 //   scene — which 3D pass draws on top
 //   headScale — uFaceR multiplier the 3D pass should treat as its unit radius
 
-export type SceneMode = "fish" | "saucer";
+export type SceneMode = "fish" | "saucer" | "city";
 
 export interface Filter {
   id: string;
@@ -170,6 +170,83 @@ vec4 filterFrag(vec2 uv) {
   // stars in the darkest parts of the sky
   float star = pow(noise21(uv * 220.0), 40.0) * 22.0;
   col += star * smoothstep(0.35, 0.0, luma(base)) * (1.0 - cone) * vec3(0.8, 0.9, 1.0);
+
+  return vec4(col, 1.0);
+}
+`,
+  },
+
+  // ---------------------------------------------------------------------
+  // KAIJU — you are three hundred feet tall. A night skyline sits at your
+  // shoulders, searchlights hunt the sky, helicopters circle your head, and
+  // opening your mouth roars: the ground shakes, shockwaves ripple out, the
+  // lights snap onto you and the choppers break formation.
+  // ---------------------------------------------------------------------
+  {
+    id: "kaiju",
+    name: "kaiju",
+    emoji: "🦖",
+    face: true,
+    mask: true,
+    scene: "city",
+    headScale: 1.0,
+    body: `
+vec4 filterFrag(vec2 uv) {
+  vec2 asp = vec2(uRes.x / uRes.y, 1.0);
+  float roar = smoothstep(0.12, 0.55, uMouthOpen) * uFaceOn;
+
+  // the roar shakes the camera and pushes shockwave rings out of your mouth
+  vec2 suv = uv;
+  suv += (vec2(noise21(vec2(uTime * 43.0, 3.0)),
+               noise21(vec2(7.0, uTime * 51.0))) - 0.5) * 0.014 * roar;
+  vec2 md = (uv - uMouth) * asp;
+  float mdist = length(md);
+  float ring = fract(uTime * 0.7);
+  float wave = exp(-pow((mdist - ring * 1.5) / 0.05, 2.0)) * (1.0 - ring);
+  suv += normalize(md + 1e-6) * wave * roar * 0.035 / asp;
+
+  vec3 src = sampleVid(suv).rgb;
+
+  // night: cold, drained, and dark enough for the city to be the light source
+  vec3 col = mix(vec3(luma(src)), src, 0.5) * 0.34;
+  col = mix(col, vec3(0.04, 0.06, 0.12), 0.45);
+
+  // sodium glow washing up from the streets below
+  float ground = smoothstep(0.62, -0.05, uv.y);
+  col += src * vec3(1.0, 0.5, 0.18) * ground * 0.55;
+  col += vec3(0.55, 0.24, 0.07) * ground * 0.16;
+
+  // searchlights sweeping the sky, snapping to you the moment you roar
+  vec2 toFace = normalize((uFace - vec2(0.5, -0.05)) * asp);
+  float lock = atan(toFace.y, toFace.x);
+  float lit = 0.0;
+  for (int i = 0; i < 3; i++) {
+    float fi = float(i);
+    vec2 o = vec2(0.14 + fi * 0.36, -0.06);
+    vec2 dv = (uv - o) * asp;
+    float dist = length(dv);
+    float sweep = 1.35 + sin(uTime * (0.42 + fi * 0.11) + fi * 2.3) * 0.5;
+    float ang = mix(sweep, lock, roar * 0.92);
+    float align = max(0.0, dot(normalize(dv + 1e-6), vec2(cos(ang), sin(ang))));
+    // very tight cone, and masked near the lamp itself — the direction term is
+    // meaningless at the origin and would otherwise bloom into a wide wedge
+    float beam = pow(align, 1400.0) * exp(-dist * 1.5) * smoothstep(0.0, 0.18, dist);
+    beam *= 0.55 + 0.65 * fbm(vec2(dist * 5.0 - uTime * 0.7, fi * 17.0));
+    lit += beam;
+  }
+  col += lit * vec3(0.78, 0.88, 1.0) * 0.55;  // the shaft itself
+  col += src * lit * vec3(0.7, 0.8, 1.0) * 1.1; // and what it catches
+
+  // your silhouette burns against the skyline
+  float who = personAt(uv);
+  float edge = abs(who - personAt(uv + vec2(0.005, 0.0))) +
+               abs(who - personAt(uv + vec2(0.0, 0.005)));
+  col += edge * vec3(1.0, 0.52, 0.16) * 2.6 * (0.5 + 0.5 * ground);
+  col += edge * vec3(0.6, 0.8, 1.0) * lit * 4.0;
+
+  // furnace glow in your throat, and the shockwave leaving it
+  col += exp(-pow(mdist / max(uFaceR * 0.42, 1e-4), 2.0)) * vec3(2.4, 0.75, 0.15) * roar;
+  col += wave * roar * vec3(1.0, 0.55, 0.2) * 1.4;
 
   return vec4(col, 1.0);
 }

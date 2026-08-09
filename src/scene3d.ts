@@ -172,6 +172,86 @@ function buildSaucerMesh() {
   return { data, index: new Uint16Array(tris.flat()) };
 }
 
+// Flat-shaded boxes, appended into one buffer. aux.x tags the part so the
+// shader can treat it differently (0 = solid, 1 = spinning rotor, 2 = lamp).
+function addBox(
+  positions: Vec3[],
+  normals: Vec3[],
+  aux: [number, number][],
+  tris: [number, number, number][],
+  c: Vec3,
+  s: Vec3,
+  kind: number
+) {
+  const faces: { n: Vec3; u: Vec3; v: Vec3 }[] = [
+    { n: [0, 0, 1], u: [1, 0, 0], v: [0, 1, 0] },
+    { n: [0, 0, -1], u: [-1, 0, 0], v: [0, 1, 0] },
+    { n: [1, 0, 0], u: [0, 0, -1], v: [0, 1, 0] },
+    { n: [-1, 0, 0], u: [0, 0, 1], v: [0, 1, 0] },
+    { n: [0, 1, 0], u: [1, 0, 0], v: [0, 0, -1] },
+    { n: [0, -1, 0], u: [1, 0, 0], v: [0, 0, 1] },
+  ];
+  for (const f of faces) {
+    const base = positions.length;
+    for (const [su, sv] of [
+      [-1, -1],
+      [1, -1],
+      [1, 1],
+      [-1, 1],
+    ]) {
+      positions.push([
+        c[0] + (f.n[0] + f.u[0] * su + f.v[0] * sv) * s[0] * 0.5,
+        c[1] + (f.n[1] + f.u[1] * su + f.v[1] * sv) * s[1] * 0.5,
+        c[2] + (f.n[2] + f.u[2] * su + f.v[2] * sv) * s[2] * 0.5,
+      ]);
+      normals.push(f.n);
+      aux.push([kind, 0]);
+    }
+    tris.push([base, base + 1, base + 2], [base, base + 2, base + 3]);
+  }
+}
+
+function pack(positions: Vec3[], normals: Vec3[], aux: [number, number][]) {
+  const data = new Float32Array(positions.length * 8);
+  positions.forEach((p, i) => {
+    data.set([p[0], p[1], p[2], normals[i][0], normals[i][1], normals[i][2], aux[i][0], aux[i][1]], i * 8);
+  });
+  return data;
+}
+
+function buildBoxMesh() {
+  const p: Vec3[] = [], n: Vec3[] = [], a: [number, number][] = [], t: [number, number, number][] = [];
+  addBox(p, n, a, t, [0, 0, 0], [1, 1, 1], 0);
+  return { data: pack(p, n, a), index: new Uint16Array(t.flat()) };
+}
+
+// Helicopter: fuselage, tail boom and fin, a spinning rotor, and a nav lamp.
+function buildHeliMesh() {
+  const p: Vec3[] = [], n: Vec3[] = [], a: [number, number][] = [], t: [number, number, number][] = [];
+  addBox(p, n, a, t, [0.02, 0, 0], [0.52, 0.24, 0.22], 0); // body
+  addBox(p, n, a, t, [-0.42, 0.03, 0], [0.44, 0.08, 0.08], 0); // tail boom
+  addBox(p, n, a, t, [-0.62, 0.11, 0], [0.07, 0.17, 0.04], 0); // tail fin
+  addBox(p, n, a, t, [0.0, -0.14, 0.1], [0.34, 0.04, 0.03], 0); // skids
+  addBox(p, n, a, t, [0.0, -0.14, -0.1], [0.34, 0.04, 0.03], 0);
+  addBox(p, n, a, t, [0.0, 0.15, 0], [0.05, 0.06, 0.05], 0); // rotor mast
+  for (let i = 0; i < 3; i++) {
+    // blades are baked at fixed angles and spun in the vertex shader
+    const ang = (i / 3) * Math.PI * 2;
+    const c = Math.cos(ang), s = Math.sin(ang);
+    const p0: Vec3[] = [], n0: Vec3[] = [], a0: [number, number][] = [], t0: [number, number, number][] = [];
+    addBox(p0, n0, a0, t0, [0.34, 0, 0], [0.72, 0.012, 0.075], 1);
+    const off = p.length;
+    p0.forEach((q, j) => {
+      p.push([q[0] * c - q[2] * s, q[1] + 0.19, q[0] * s + q[2] * c]);
+      n.push([n0[j][0] * c - n0[j][2] * s, n0[j][1], n0[j][0] * s + n0[j][2] * c]);
+      a.push(a0[j]);
+    });
+    t0.forEach(([x, y, z]) => t.push([x + off, y + off, z + off]));
+  }
+  addBox(p, n, a, t, [0.24, -0.1, 0], [0.06, 0.06, 0.06], 2); // nav lamp
+  return { data: pack(p, n, a), index: new Uint16Array(t.flat()) };
+}
+
 // ---------- shaders ----------
 
 const FISH_VS = `#version 300 es
@@ -310,6 +390,144 @@ void main() {
   col += smoothstep(0.82, 1.0, k) * vec3(0.3, 0.55, 0.65) * 0.45;
 
   outColor = vec4(col, uAlpha * smoothstep(1.03, 0.95, k));
+}`;
+
+const BUILDING_VS = `#version 300 es
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNormal;
+layout(location=2) in vec2 aAux;
+layout(location=3) in vec3 aOffset;
+layout(location=4) in vec3 aScale;
+layout(location=5) in float aSeed;
+
+uniform mat4 uProj;
+
+out vec3 vNormal;
+out vec3 vViewPos;
+out vec3 vLocal;
+out vec3 vScale;
+out float vSeed;
+
+void main() {
+  vec3 wp = aPos * aScale + aOffset;
+  vViewPos = wp;
+  vNormal = aNormal;
+  vLocal = aPos;
+  vScale = aScale;
+  vSeed = aSeed;
+  gl_Position = uProj * vec4(wp, 1.0);
+}`;
+
+const BUILDING_FS = `#version 300 es
+precision highp float;
+in vec3 vNormal;
+in vec3 vViewPos;
+in vec3 vLocal;
+in vec3 vScale;
+in float vSeed;
+out vec4 outColor;
+
+uniform vec2 uRes;
+uniform float uTime;
+uniform float uAlpha;
+${OCCLUSION}
+
+float h21(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+void main() {
+  vec2 suv = gl_FragCoord.xy / uRes;
+  if (occluded(suv, vViewPos.z)) discard;
+
+  vec3 N = normalize(vNormal);
+  // concrete, lit only by the city's own glow — these are silhouettes
+  float up = max(0.0, N.y);
+  vec3 col = mix(vec3(0.045, 0.05, 0.075), vec3(0.10, 0.10, 0.13), up);
+  col += vec3(0.25, 0.12, 0.05) * max(0.0, -N.y) * 0.6; // sodium bounce underneath
+
+  // windows on the vertical faces, sized in world units so every tower matches
+  if (up < 0.5) {
+    vec2 face = abs(N.x) > 0.5 ? vec2(vLocal.z * vScale.z, vLocal.y * vScale.y)
+                               : vec2(vLocal.x * vScale.x, vLocal.y * vScale.y);
+    vec2 g = face * vec2(7.0, 9.0);
+    vec2 cell = floor(g);
+    vec2 f = fract(g);
+    float pane = step(0.18, f.x) * step(f.x, 0.82) * step(0.22, f.y) * step(f.y, 0.78);
+    float r = h21(cell + vSeed * 13.7);
+    float lit = step(0.52, r);
+    // a few windows flicker; the rest hold steady
+    float flick = r > 0.93 ? step(0.5, fract(uTime * (0.7 + r) + r * 10.0)) : 1.0;
+    vec3 warm = mix(vec3(1.0, 0.72, 0.32), vec3(0.75, 0.85, 1.0), step(0.86, r));
+    col += pane * lit * flick * warm * 1.7;
+  }
+
+  outColor = vec4(col, uAlpha);
+}`;
+
+const HELI_VS = `#version 300 es
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 aNormal;
+layout(location=2) in vec2 aAux; // kind: 0 solid, 1 rotor, 2 lamp
+
+uniform mat4 uProj;
+uniform mat4 uModel;
+uniform float uSpin;
+
+out vec3 vNormal;
+out vec3 vViewPos;
+out float vKind;
+
+void main() {
+  vec3 p = aPos;
+  vec3 n = aNormal;
+  if (aAux.x > 0.5 && aAux.x < 1.5) {
+    float c = cos(uSpin), s = sin(uSpin);
+    p = vec3(p.x * c - p.z * s, p.y, p.x * s + p.z * c);
+    n = vec3(n.x * c - n.z * s, n.y, n.x * s + n.z * c);
+  }
+  vec4 wp = uModel * vec4(p, 1.0);
+  vViewPos = wp.xyz;
+  vNormal = mat3(uModel) * n;
+  vKind = aAux.x;
+  gl_Position = uProj * wp;
+}`;
+
+const HELI_FS = `#version 300 es
+precision highp float;
+in vec3 vNormal;
+in vec3 vViewPos;
+in float vKind;
+out vec4 outColor;
+
+uniform vec2 uRes;
+uniform float uTime;
+uniform float uAlpha;
+uniform float uBlink;
+${OCCLUSION}
+
+void main() {
+  vec2 suv = gl_FragCoord.xy / uRes;
+  if (occluded(suv, vViewPos.z)) discard;
+
+  vec3 N = normalize(vNormal) * (gl_FrontFacing ? 1.0 : -1.0);
+  vec3 V = normalize(-vViewPos);
+  vec3 L = normalize(vec3(-0.3, 0.7, 0.6));
+  float diff = max(dot(N, L), 0.0);
+  float spec = pow(max(dot(N, normalize(L + V)), 0.0), 50.0);
+
+  if (vKind > 1.5) {
+    // navigation lamp, bright enough to bloom
+    outColor = vec4(vec3(3.0, 0.25, 0.2) * uBlink + vec3(0.2, 0.02, 0.02), uAlpha);
+    return;
+  }
+
+  vec3 col = vec3(0.09, 0.10, 0.12) * (0.35 + 0.8 * diff) + spec * 0.9;
+  col += vec3(0.5, 0.28, 0.1) * max(0.0, -N.y) * 0.5; // lit from the city below
+
+  // spinning rotor reads as a translucent disc rather than strobing blades
+  float a = vKind > 0.5 ? 0.30 : uAlpha;
+  outColor = vec4(col + (vKind > 0.5 ? 0.06 : 0.0), a * uAlpha);
 }`;
 
 const SAUCER_VS = `#version 300 es
@@ -484,8 +702,43 @@ interface Debris {
   rise: number;
 }
 
+// Skyline layout: normalised so it re-derives from the viewport every frame and
+// survives rotation. depth < HEAD_DEPTH puts a tower in front of you.
+interface Tower {
+  x: number; // NDC across the frame
+  depth: number;
+  w: number; // NDC width
+  top: number; // NDC height of the roofline
+  seed: number;
+}
+
+const TOWERS: Tower[] = (() => {
+  const out: Tower[] = [];
+  let s = 1;
+  const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
+  // Widths are in screen units, so the near row has to be explicitly wider and
+  // taller than the far one — perspective alone can't do it when every row is
+  // laid out in NDC. depth 2.1 is nearer than the head, so that row occludes you.
+  for (const [depth, count, wLo, wHi, lo, hi] of [
+    [5.0, 11, 0.07, 0.12, -0.80, -0.46],
+    [3.6, 8, 0.11, 0.18, -0.84, -0.30],
+    [2.1, 5, 0.18, 0.30, -0.9, -0.12],
+  ] as const) {
+    for (let i = 0; i < count; i++) {
+      out.push({
+        x: -1.15 + (2.3 * (i + 0.5)) / count + (rnd() - 0.5) * 0.14,
+        depth,
+        w: wLo + rnd() * (wHi - wLo),
+        top: lo + rnd() * (hi - lo),
+        seed: rnd() * 100,
+      });
+    }
+  }
+  return out;
+})();
+
 export interface SceneParams {
-  mode: "fish" | "saucer";
+  mode: "fish" | "saucer" | "city";
   headX: number; // canvas uv, y-up
   headY: number;
   headR: number; // scene unit radius, canvas uv-y units
@@ -512,6 +765,16 @@ export class Scene3D {
   private saucerCount: number;
   private saucerU: Record<string, WebGLUniformLocation | null> = {};
   private debris: Debris[] = [];
+  private buildingProg: WebGLProgram;
+  private buildingVao: WebGLVertexArrayObject;
+  private buildingBuf: WebGLBuffer;
+  private buildingCount: number;
+  private buildingU: Record<string, WebGLUniformLocation | null> = {};
+  private heliProg: WebGLProgram;
+  private heliVao: WebGLVertexArrayObject;
+  private heliCount: number;
+  private heliU: Record<string, WebGLUniformLocation | null> = {};
+  private towerData = new Float32Array(TOWERS.length * 7);
   private fishVao: WebGLVertexArrayObject;
   private schoolVao: WebGLVertexArrayObject;
   private fishCount: number;
@@ -613,6 +876,57 @@ export class Scene3D {
     gl.enableVertexAttribArray(4);
     gl.vertexAttribPointer(4, 2, gl.FLOAT, false, 5 * 4, 12);
     gl.vertexAttribDivisor(4, 1);
+
+    // --- city: instanced towers ---
+    this.buildingProg = this.link(BUILDING_VS, BUILDING_FS);
+    for (const n of ["uProj", "uRes", "uTime", "uAlpha", "uMask", "uHasMask", "uTexScale", "uMirror", "uHeadZ"]) {
+      this.buildingU[n] = gl.getUniformLocation(this.buildingProg, n);
+    }
+    const box = buildBoxMesh();
+    this.buildingCount = box.index.length;
+    this.buildingVao = gl.createVertexArray()!;
+    gl.bindVertexArray(this.buildingVao);
+    const bvbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, bvbo);
+    gl.bufferData(gl.ARRAY_BUFFER, box.data, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 32, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 32, 12);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 32, 24);
+    const bibo = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, bibo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, box.index, gl.STATIC_DRAW);
+    this.buildingBuf = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buildingBuf);
+    for (const [loc, size, off] of [[3, 3, 0], [4, 3, 12], [5, 1, 24]] as const) {
+      gl.enableVertexAttribArray(loc);
+      gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 28, off);
+      gl.vertexAttribDivisor(loc, 1);
+    }
+
+    // --- city: helicopters ---
+    this.heliProg = this.link(HELI_VS, HELI_FS);
+    for (const n of ["uProj", "uModel", "uSpin", "uRes", "uTime", "uAlpha", "uBlink", "uMask", "uHasMask", "uTexScale", "uMirror", "uHeadZ"]) {
+      this.heliU[n] = gl.getUniformLocation(this.heliProg, n);
+    }
+    const heli = buildHeliMesh();
+    this.heliCount = heli.index.length;
+    this.heliVao = gl.createVertexArray()!;
+    gl.bindVertexArray(this.heliVao);
+    const hvbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, hvbo);
+    gl.bufferData(gl.ARRAY_BUFFER, heli.data, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 32, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 32, 12);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 2, gl.FLOAT, false, 32, 24);
+    const hibo = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, hibo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, heli.index, gl.STATIC_DRAW);
 
     const saucer = buildSaucerMesh();
     this.saucerCount = saucer.index.length;
@@ -720,6 +1034,10 @@ export class Scene3D {
 
     if (p.mode === "saucer") {
       this.drawSaucer(p, proj, center, R, hasMask, W, H);
+      return;
+    }
+    if (p.mode === "city") {
+      this.drawCity(p, proj, center, R, hasMask, W, H, aspect);
       return;
     }
 
@@ -969,6 +1287,153 @@ export class Scene3D {
     gl.uniform2f(this.bubbleU.uTexScale, this.pendingTexScale[0], this.pendingTexScale[1]);
     gl.uniform1f(this.bubbleU.uMirror, this.pendingMirror ? 1 : 0);
     gl.uniform1f(this.bubbleU.uHeadZ, this.pending.headZ);
+    gl.drawArrays(gl.POINTS, 0, o / 6);
+
+    this.restoreState();
+  }
+
+  /**
+   * A night skyline you tower over, and helicopters circling your head.
+   * Towers nearer than the head render in front of you; the far rows fall
+   * behind the person mask, which is what sells the scale.
+   */
+  private drawCity(
+    p: SceneParams,
+    proj: Float32Array<ArrayBuffer>,
+    center: Vec3,
+    R: number,
+    hasMask: number,
+    W: number,
+    H: number,
+    aspect: number
+  ) {
+    const gl = this.gl;
+    const roar = p.mouthOpen;
+
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(true);
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.disable(gl.CULL_FACE);
+
+    // rebuild the skyline in world units each frame so it tracks the viewport
+    const shake = roar * 0.012;
+    TOWERS.forEach((tw, i) => {
+      const halfH = tw.depth * TAN_H;
+      const jitter = shake * Math.sin(this.t * 47 + i * 1.7) * halfH;
+      const top = tw.top * halfH + jitter;
+      const base = -1.9 * halfH;
+      this.towerData.set(
+        [
+          tw.x * aspect * halfH,
+          (top + base) / 2,
+          -tw.depth,
+          tw.w * aspect * halfH,
+          top - base,
+          tw.w * aspect * halfH * 0.8,
+          tw.seed,
+        ],
+        i * 7
+      );
+    });
+
+    gl.useProgram(this.buildingProg);
+    gl.bindVertexArray(this.buildingVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buildingBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, this.towerData, gl.DYNAMIC_DRAW);
+    gl.uniformMatrix4fv(this.buildingU.uProj, false, proj);
+    gl.uniform2f(this.buildingU.uRes, W, H);
+    gl.uniform1f(this.buildingU.uTime, p.time);
+    gl.uniform1f(this.buildingU.uAlpha, 1);
+    gl.uniform1i(this.buildingU.uMask, 1);
+    gl.uniform1f(this.buildingU.uHasMask, hasMask);
+    gl.uniform2f(this.buildingU.uTexScale, p.texScale[0], p.texScale[1]);
+    gl.uniform1f(this.buildingU.uMirror, p.mirror ? 1 : 0);
+    gl.uniform1f(this.buildingU.uHeadZ, center[2]);
+    gl.drawElementsInstanced(gl.TRIANGLES, this.buildingCount, gl.UNSIGNED_SHORT, 0, TOWERS.length);
+
+    // helicopters hold a nervous orbit, and break formation when you roar
+    gl.useProgram(this.heliProg);
+    gl.bindVertexArray(this.heliVao);
+    gl.uniformMatrix4fv(this.heliU.uProj, false, proj);
+    gl.uniform2f(this.heliU.uRes, W, H);
+    gl.uniform1f(this.heliU.uTime, p.time);
+    gl.uniform1f(this.heliU.uAlpha, p.alpha);
+    gl.uniform1i(this.heliU.uMask, 1);
+    gl.uniform1f(this.heliU.uHasMask, hasMask);
+    gl.uniform2f(this.heliU.uTexScale, p.texScale[0], p.texScale[1]);
+    gl.uniform1f(this.heliU.uMirror, p.mirror ? 1 : 0);
+    gl.uniform1f(this.heliU.uHeadZ, center[2]);
+    gl.uniform1f(this.heliU.uSpin, p.time * 34);
+
+    for (let i = 0; i < 5; i++) {
+      const th = this.t * (0.5 + i * 0.06) + i * 1.32;
+      const flee = 1 + roar * 0.55;
+      const rad = R * (2.4 + i * 0.22) * flee;
+      const pos: Vec3 = [
+        center[0] + Math.cos(th) * rad,
+        center[1] + R * (0.5 + 0.42 * Math.sin(th * 1.7 + i)) + roar * R * 0.5,
+        center[2] + Math.sin(th) * rad * 0.75,
+      ];
+      const fwd = norm([-Math.sin(th), 0.05 * Math.cos(th * 2.0), Math.cos(th) * 0.75]);
+      const side = norm(cross(fwd, [0, 1, 0]));
+      const up = norm(cross(side, fwd));
+      // nose down, banked into the turn — and harder when fleeing
+      const bank = 0.5 + roar * 0.5;
+      const cb = Math.cos(bank), sb = Math.sin(bank);
+      const upB: Vec3 = [
+        up[0] * cb + side[0] * sb,
+        up[1] * cb + side[1] * sb,
+        up[2] * cb + side[2] * sb,
+      ];
+      const sideB: Vec3 = [
+        side[0] * cb - up[0] * sb,
+        side[1] * cb - up[1] * sb,
+        side[2] * cb - up[2] * sb,
+      ];
+      gl.uniform1f(this.heliU.uBlink, Math.sin(p.time * 6 + i * 2.1) > 0.4 ? 1 : 0.05);
+      gl.uniformMatrix4fv(this.heliU.uModel, false, frameMatrix(fwd, upB, sideB, R * 0.62, pos));
+      gl.drawElements(gl.TRIANGLES, this.heliCount, gl.UNSIGNED_SHORT, 0);
+    }
+
+    // embers and dust hanging in the air
+    const need = this.motes.length * 6;
+    if (this.pointData.length < need) this.pointData = new Float32Array(need);
+    const d = this.pointData;
+    let o = 0;
+    for (const m of this.motes) {
+      const a = m.a + this.t * m.spin * 0.4;
+      const rise = ((this.t * 0.12 + m.rad) % 2) - 1;
+      d.set(
+        [
+          center[0] + Math.cos(a) * m.rad * R * 4.0,
+          center[1] + rise * R * 5.0,
+          center[2] + Math.sin(a) * m.rad * R * 2.0,
+          R * 0.02,
+          p.alpha * 0.7,
+          0,
+        ],
+        o
+      );
+      o += 6;
+    }
+
+    gl.depthMask(false);
+    gl.useProgram(this.moteProg);
+    gl.bindVertexArray(this.pointVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.pointBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, d.subarray(0, o), gl.DYNAMIC_DRAW);
+    gl.uniformMatrix4fv(this.moteU.uProj, false, proj);
+    gl.uniform1f(this.moteU.uPixPerWorld, H / (2 * TAN_H));
+    gl.uniform2f(this.moteU.uRes, W, H);
+    gl.uniform1i(this.moteU.uMask, 1);
+    gl.uniform1f(this.moteU.uHasMask, hasMask);
+    gl.uniform2f(this.moteU.uTexScale, p.texScale[0], p.texScale[1]);
+    gl.uniform1f(this.moteU.uMirror, p.mirror ? 1 : 0);
+    gl.uniform1f(this.moteU.uHeadZ, center[2]);
+    gl.uniform3f(this.moteU.uColor, 1.0, 0.62, 0.28);
+    gl.uniform1f(this.moteU.uGain, 0.9);
     gl.drawArrays(gl.POINTS, 0, o / 6);
 
     this.restoreState();
