@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#041014" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <link rel="icon" type="image/svg+xml" href="/fish.svg" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/fish.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <title>snappers 🐠</title>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="gl"></canvas>
+
+      <header id="brand" hidden>
+        <span class="wordmark">snappers</span>
+      </header>
+
+      <div id="hud" hidden>
+        <div id="chips" role="tablist" aria-label="Filters"></div>
+        <div id="controls">
+          <span id="rectime" hidden>● 0:00</span>
+          <button id="flip" class="round-btn" aria-label="Flip camera">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 9a8 8 0 0 1 14.3-3.3" />
+              <path d="M18.5 2v4h-4" />
+              <path d="M20 15a8 8 0 0 1-14.3 3.3" />
+              <path d="M5.5 22v-4h4" />
+            </svg>
+          </button>
+          <button id="shutter" aria-label="Take photo"><span></span></button>
+          <span class="round-spacer" aria-hidden="true"></span>
+        </div>
+      </div>
+
+      <div id="start">
+        <div class="drift" aria-hidden="true">
+          <i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+        </div>
+        <div class="start-inner">
+          <span class="swimmer" aria-hidden="true">🐠</span>
+          <h1 class="wordmark big">snappers</h1>
+          <p>silly camera filters. fish included.</p>
+          <button id="open">open camera</button>
+          <small>everything runs on your phone — nothing is uploaded</small>
+        </div>
+      </div>
+
+      <div id="preview" hidden>
+        <div class="preview-media">
+          <img id="pimg" alt="Captured photo" hidden />
+          <video id="pvid" hidden autoplay loop muted playsinline></video>
+        </div>
+        <div class="preview-actions">
+          <button id="pdiscard" class="round-btn" aria-label="Discard">✕</button>
+          <button id="psave">save</button>
+        </div>
+      </div>
+
+      <pre id="stats" hidden></pre>
+      <div id="toast" hidden></div>
+      <div id="flash" aria-hidden="true"></div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,464 @@
+:root {
+  --ink: #eafcf7;
+  --deep: #041014;
+  --deep-2: #0a2a33;
+  --aqua: #53e6c9;
+  --aqua-dim: rgba(83, 230, 201, 0.35);
+  --glass: rgba(8, 22, 27, 0.55);
+  /* opaque enough to read over any camera feed without a backdrop blur */
+  --glass-solid: rgba(6, 19, 24, 0.82);
+  --chip-h: 64px;
+  --display: "Baloo 2", system-ui, sans-serif;
+  --body: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* the hidden attribute must win over any display rule (e.g. flex overlays) */
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  height: 100%;
+  overscroll-behavior: none;
+}
+
+body {
+  background: var(--deep);
+  color: var(--ink);
+  font-family: var(--body);
+  overflow: hidden;
+  touch-action: manipulation;
+}
+
+#app {
+  position: fixed;
+  inset: 0;
+}
+
+/* ---------- canvases ---------- */
+
+#gl {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* ---------- wordmark ---------- */
+
+.wordmark {
+  font-family: var(--display);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+#brand {
+  position: absolute;
+  top: calc(env(safe-area-inset-top, 0px) + 10px);
+  left: 0;
+  right: 0;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+#brand .wordmark {
+  font-size: 18px;
+  opacity: 0.85;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.6);
+}
+
+/* ---------- HUD ---------- */
+
+#hud {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 14px);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  background: linear-gradient(to top, rgba(4, 16, 20, 0.75), transparent);
+  padding-top: 40px;
+}
+
+#chips {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 4px 16px;
+  scroll-snap-type: x proximity;
+  scrollbar-width: none;
+}
+
+#chips::-webkit-scrollbar {
+  display: none;
+}
+
+.chip {
+  scroll-snap-align: center;
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: var(--chip-h);
+  height: var(--chip-h);
+  padding: 0 10px;
+  border-radius: 18px;
+  border: 1.5px solid rgba(255, 255, 255, 0.12);
+  /* Deliberately not backdrop-filter: blurring a 60fps canvas forces the
+     compositor to re-blur every frame, which is costly on phones. */
+  background: var(--glass-solid);
+  color: var(--ink);
+  font-family: var(--display);
+  font-weight: 700;
+  font-size: 11px;
+  cursor: pointer;
+  transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.chip .em {
+  font-size: 22px;
+  line-height: 1;
+}
+
+.chip[aria-selected="true"] {
+  border-color: var(--aqua);
+  box-shadow: 0 0 0 3px var(--aqua-dim), 0 4px 18px rgba(0, 0, 0, 0.4);
+  transform: translateY(-3px);
+}
+
+.chip:active {
+  transform: scale(0.94);
+}
+
+#controls {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 34px;
+}
+
+#rectime {
+  position: absolute;
+  top: -26px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-family: var(--display);
+  font-weight: 700;
+  font-size: 13px;
+  color: #ff8a95;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.7);
+}
+
+.round-btn,
+.round-spacer {
+  width: 48px;
+  height: 48px;
+}
+
+.round-btn {
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.18);
+  background: var(--glass-solid);
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 0.15s ease;
+}
+
+.round-btn:active {
+  transform: scale(0.9) rotate(-20deg);
+}
+
+/* glass-bubble shutter — the signature */
+#shutter {
+  width: 74px;
+  height: 74px;
+  border-radius: 50%;
+  border: none;
+  cursor: pointer;
+  position: relative;
+  background: radial-gradient(
+      circle at 32% 28%,
+      rgba(255, 255, 255, 0.95) 0%,
+      rgba(255, 255, 255, 0.15) 18%,
+      transparent 40%
+    ),
+    radial-gradient(circle at 50% 50%, rgba(83, 230, 201, 0.28), rgba(8, 40, 46, 0.6) 75%);
+  box-shadow: inset 0 0 0 3px rgba(255, 255, 255, 0.85),
+    inset 0 -8px 18px rgba(83, 230, 201, 0.35), 0 6px 24px rgba(0, 0, 0, 0.5);
+  transition: transform 0.12s ease;
+}
+
+#shutter:active {
+  transform: scale(0.9);
+}
+
+#shutter.rec {
+  box-shadow: inset 0 0 0 3px #ff5a6a, inset 0 -8px 18px rgba(255, 90, 106, 0.35),
+    0 0 28px rgba(255, 90, 106, 0.55);
+  animation: recpulse 1.2s ease-in-out infinite;
+}
+
+@keyframes recpulse {
+  50% {
+    transform: scale(1.07);
+  }
+}
+
+#shutter span {
+  position: absolute;
+  inset: 8px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+}
+
+button:focus-visible,
+.chip:focus-visible {
+  outline: 2px solid var(--aqua);
+  outline-offset: 2px;
+}
+
+/* ---------- start screen ---------- */
+
+#start {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  background: radial-gradient(120% 90% at 50% 0%, var(--deep-2) 0%, var(--deep) 70%);
+  transition: opacity 0.4s ease;
+  z-index: 10;
+}
+
+#start.hiding {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.start-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 24px;
+  position: relative;
+}
+
+.wordmark.big {
+  font-size: clamp(52px, 16vw, 88px);
+  line-height: 1;
+  background: linear-gradient(180deg, #fff 30%, var(--aqua) 130%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+#start p {
+  font-family: var(--display);
+  font-weight: 600;
+  font-size: 17px;
+  opacity: 0.75;
+}
+
+#start small {
+  opacity: 0.45;
+  font-size: 12px;
+  margin-top: 6px;
+}
+
+#open {
+  margin-top: 22px;
+  font-family: var(--display);
+  font-weight: 800;
+  font-size: 19px;
+  color: #032620;
+  background: linear-gradient(180deg, #8ff5de, var(--aqua));
+  border: none;
+  border-radius: 999px;
+  padding: 15px 44px;
+  cursor: pointer;
+  box-shadow: 0 8px 30px rgba(83, 230, 201, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  transition: transform 0.15s ease;
+}
+
+#open:active {
+  transform: scale(0.95);
+}
+
+.swimmer {
+  font-size: 44px;
+  display: block;
+  animation: swim 7s ease-in-out infinite;
+}
+
+@keyframes swim {
+  0%, 100% { transform: translateX(-60px) scaleX(1); }
+  46% { transform: translateX(60px) scaleX(1); }
+  50% { transform: translateX(60px) scaleX(-1); }
+  96% { transform: translateX(-60px) scaleX(-1); }
+}
+
+/* rising bubbles on the start screen */
+.drift {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.drift i {
+  position: absolute;
+  bottom: -30px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(140, 235, 255, 0.25);
+  background: radial-gradient(circle at 32% 30%, rgba(255, 255, 255, 0.25), transparent 55%);
+  animation: rise linear infinite;
+}
+
+.drift i:nth-child(1) { left: 8%;  width: 14px; height: 14px; animation-duration: 11s; }
+.drift i:nth-child(2) { left: 22%; width: 8px;  height: 8px;  animation-duration: 9s;  animation-delay: -3s; }
+.drift i:nth-child(3) { left: 37%; width: 18px; height: 18px; animation-duration: 14s; animation-delay: -6s; }
+.drift i:nth-child(4) { left: 55%; width: 10px; height: 10px; animation-duration: 8s;  animation-delay: -1s; }
+.drift i:nth-child(5) { left: 68%; width: 22px; height: 22px; animation-duration: 16s; animation-delay: -9s; }
+.drift i:nth-child(6) { left: 81%; width: 9px;  height: 9px;  animation-duration: 10s; animation-delay: -4s; }
+.drift i:nth-child(7) { left: 92%; width: 13px; height: 13px; animation-duration: 12s; animation-delay: -7s; }
+
+@keyframes rise {
+  to { transform: translateY(-110vh); }
+}
+
+/* ---------- capture preview ---------- */
+
+#preview {
+  position: absolute;
+  inset: 0;
+  z-index: 16; /* above the shutter flash */
+  display: flex;
+  flex-direction: column;
+  background: rgba(4, 16, 20, 0.88);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+.preview-media {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(env(safe-area-inset-top, 0px) + 18px) 18px 12px;
+}
+
+.preview-media img,
+.preview-media video {
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 22px;
+  box-shadow: 0 12px 44px rgba(0, 0, 0, 0.6);
+}
+
+.preview-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 26px;
+  padding: 10px 0 calc(env(safe-area-inset-bottom, 0px) + 22px);
+}
+
+#psave {
+  font-family: var(--display);
+  font-weight: 800;
+  font-size: 17px;
+  color: #032620;
+  background: linear-gradient(180deg, #8ff5de, var(--aqua));
+  border: none;
+  border-radius: 999px;
+  padding: 13px 46px;
+  cursor: pointer;
+  box-shadow: 0 8px 26px rgba(83, 230, 201, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  transition: transform 0.15s ease;
+}
+
+#psave:active {
+  transform: scale(0.95);
+}
+
+/* ---------- toast & flash ---------- */
+
+#toast {
+  position: absolute;
+  top: calc(env(safe-area-inset-top, 0px) + 50px);
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--glass-solid);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 999px;
+  padding: 9px 18px;
+  font-size: 13px;
+  font-family: var(--display);
+  font-weight: 600;
+  white-space: nowrap;
+  z-index: 20;
+}
+
+#stats {
+  position: absolute;
+  top: calc(env(safe-area-inset-top, 0px) + 40px);
+  left: 12px;
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.66);
+  color: #7dffd4;
+  font: 500 11px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre;
+  pointer-events: none;
+  z-index: 20;
+}
+
+#flash {
+  position: absolute;
+  inset: 0;
+  background: #fff;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 15;
+}
+
+#flash.pop {
+  animation: flashpop 0.35s ease-out;
+}
+
+@keyframes flashpop {
+  0% { opacity: 0.9; }
+  100% { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .drift i,
+  .swimmer {
+    animation: none;
+  }
+  * {
+    transition-duration: 0.01ms !important;
+  }
+}

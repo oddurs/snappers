@@ -1,0 +1,11 @@
+{
+  "name": "snappers",
+  "short_name": "snappers",
+  "description": "silly camera filters. fish included.",
+  "start_url": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#041014",
+  "theme_color": "#041014",
+  "icons": [{ "src": "./fish.svg", "sizes": "any", "type": "image/svg+xml" }]
+}
