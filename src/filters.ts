@@ -1,4 +1,13 @@
-import { WATERLINE, BEAM_APEX, BOWL_ETA, BOWL_THICK, BOWL_COLLAR } from "./scene3d";
+import {
+  WATERLINE,
+  BEAM_APEX,
+  BOWL_ETA,
+  BOWL_THICK,
+  BOWL_OPEN_Y,
+  BOWL_OPEN_R,
+  BOWL_OPEN_SQ,
+  BOWL_BED,
+} from "./scene3d";
 
 // Each filter is a concept, not a colour tweak: a scene with its own technique.
 // Every one implements `vec4 filterFrag(vec2 uv)` against the prelude in gl.ts.
@@ -44,9 +53,11 @@ vec4 filterFrag(vec2 uv) { return sampleVid(uv); }
     scene: "fish",
     headScale: 2.1,
     body: `
-// gravel resting on the collar, and kelp swaying up from it
+// Gravel settled in the bottom of the bowl — it rides up the curve at the
+// sides, the way it does in a round vessel — with kelp rooted in it.
 vec3 bedAndKelp(vec2 cp, vec3 col, float inWater) {
-  float bedTop = ${BOWL_COLLAR.toFixed(2)} + 0.20 + 0.035 * noise21(vec2(cp.x * 9.0, 0.0));
+  float bedTop = ${BOWL_BED.toFixed(2)} + 0.42 * cp.x * cp.x
+               + 0.035 * noise21(vec2(cp.x * 9.0, 0.0));
   float bed = smoothstep(bedTop, bedTop - 0.05, cp.y) * inWater;
   if (bed > 0.001) {
     // pebbles: cheap cellular shading so it isn't a flat band
@@ -58,9 +69,10 @@ vec3 bedAndKelp(vec2 cp, vec3 col, float inWater) {
   }
   for (int i = 0; i < 3; i++) {
     float fi = float(i);
-    float root = -0.34 + fi * 0.34;
-    float h = 0.62 + 0.16 * fi;
-    float t = clamp((cp.y - (bedTop - 0.04)) / h, 0.0, 1.0);
+    float root = -0.30 + fi * 0.30;
+    float rootTop = ${BOWL_BED.toFixed(2)} + 0.42 * root * root;
+    float h = 0.68 + 0.16 * fi;
+    float t = clamp((cp.y - (rootTop - 0.04)) / h, 0.0, 1.0);
     float sway = sin(uTime * 1.1 + fi * 2.0 + t * 2.6) * 0.10 * t * t;
     float w = 0.030 * (1.0 - t * 0.75);
     float blade = smoothstep(w, w * 0.25, abs(cp.x - (root + sway)));
@@ -83,13 +95,16 @@ vec4 filterFrag(vec2 uv) {
   vec3 V = vec3(0.0, 0.0, 1.0);
   vec3 I = -V;
 
-  // The bowl is open at the bottom, where it rests on your shoulders. Below the
-  // collar you are outside the glass, so the water optics fade out there.
-  float collar = ${BOWL_COLLAR.toFixed(2)};
-  float inWater = smoothstep(collar - 0.06, collar + 0.08, cp.y);
+  // The bowl opens at the top. Inside that ellipse you are looking in through
+  // the hole, so there is no front glass to bend the light.
+  float ox = cp.x / ${BOWL_OPEN_R.toFixed(2)};
+  float oy = (cp.y - ${BOWL_OPEN_Y.toFixed(2)}) / ${BOWL_OPEN_SQ.toFixed(2)};
+  float hd = length(vec2(ox, oy));
+  float hole = smoothstep(1.03, 0.94, hd);
+  float lensAmt = 1.0 - hole * 0.85;
 
   // Snell's law, slightly different index per channel -> chromatic fringing
-  float eta = mix(1.0, ${BOWL_ETA.toFixed(3)}, uFaceOn * inWater);
+  float eta = mix(1.0, ${BOWL_ETA.toFixed(3)}, uFaceOn * lensAmt);
   float thick = R * ${BOWL_THICK.toFixed(2)};
   vec3 Tr = refract(I, N, eta * 0.993);
   vec3 Tg = refract(I, N, eta);
@@ -119,7 +134,7 @@ vec4 filterFrag(vec2 uv) {
   vec2 ruv = vec2(uv.x, uFace.y + R * (2.0 * surf - cp.y)) + og;
   col = mix(col, sampleVid(ruv).rgb * vec3(0.7, 0.9, 1.0), nearSurf);
 
-  float wet = below * inWater;
+  float wet = below;
   col = mix(col, vec3(0.30, 0.68, 0.75), uFaceOn * 0.16 * (0.55 + 0.45 * k) * wet);
 
   float ca = caustics(cp * 1.5 + vec2(0.0, uTime * 0.03), uTime);
@@ -132,7 +147,13 @@ vec4 filterFrag(vec2 uv) {
 
   col = bedAndKelp(cp, col, wet);
 
-  col += exp(-pow((cp.y - surf) / 0.022, 2.0)) * vec3(0.55, 0.92, 1.0) * 0.8 * uFaceOn * inWater;
+  col += exp(-pow((cp.y - surf) / 0.022, 2.0)) * vec3(0.55, 0.92, 1.0) * 0.8 * uFaceOn;
+
+  // Through the opening: air above the waterline shows the shadowed inner back
+  // wall, and the surface itself catches the light as a bright elliptical sheet.
+  float air = hole * smoothstep(surf - 0.02, surf + 0.07, cp.y);
+  col = mix(col, col * vec3(0.30, 0.44, 0.5) + vec3(0.015, 0.045, 0.055), air * 0.85);
+  col += hole * exp(-pow((cp.y - surf) / 0.055, 2.0)) * vec3(0.45, 0.85, 1.0) * 0.75;
 
   // Fresnel: the glass turns mirror-like at grazing angles
   float fres = pow(1.0 - max(dot(N, V), 0.0), 4.0);
@@ -152,12 +173,17 @@ vec4 filterFrag(vec2 uv) {
   col = mix(col, vec3(0.06, 0.20, 0.22), wall * 0.55);
   col += (outerEdge * 1.5 + innerEdge * 0.7) * vec3(0.55, 0.88, 1.0);
 
-  // The lip of the opening: a rolled glass collar resting on your shoulders.
-  float lip = exp(-pow((cp.y - collar) / 0.055, 2.0));
-  float lipShape = lip * smoothstep(1.0, 0.62, abs(cp.x));
-  col = mix(col, vec3(0.10, 0.26, 0.30), lipShape * 0.45);
-  col += lipShape * vec3(0.6, 0.92, 1.0) *
-         (0.5 + 0.9 * exp(-pow((cp.y - collar - 0.035) / 0.016, 2.0)));
+  // The rolled glass lip around the opening. The near arc (the front of the
+  // ellipse) catches far more light than the far arc behind the water.
+  float lip = exp(-pow((hd - 1.0) / 0.075, 2.0));
+  float nearArc = smoothstep(-0.1, -1.0, oy);
+  col = mix(col, vec3(0.09, 0.25, 0.29), lip * 0.4);
+  col += lip * vec3(0.6, 0.92, 1.0) * (0.35 + 1.15 * nearArc);
+
+  // water heaping up against the lip on the side it is sloshing toward
+  float heap = clamp(abs(uSlosh.x) * 3.4 - 0.2, 0.0, 1.0);
+  float atLip = lip * nearArc * smoothstep(0.0, 0.55, cp.x * sign(uSlosh.x + 1e-5));
+  col += atLip * heap * vec3(0.5, 0.9, 1.0) * 1.6;
 
   return vec4(mix(sampleVid(uv).rgb, col, smoothstep(1.0, 0.985, k)), 1.0);
 }

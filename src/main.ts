@@ -68,14 +68,20 @@ function updateSlosh(dt: number) {
   const dy = (face.y - slosh.py) / Math.max(dt, 1e-3);
   slosh.px = face.x;
   slosh.py = face.y;
-  // head velocity kicks the surface; the spring pulls it level again
-  slosh.vx += (dx * 0.9 - slosh.x * 26) * dt;
-  slosh.vy += (dy * 0.5 - slosh.y * 30) * dt;
+  // Head velocity kicks the surface; the spring (~0.8Hz) pulls it level again.
+  // The drive gain is what decides how lively the water is: a gentle turn just
+  // rocks it, a proper bob throws it over the lip.
+  slosh.vx += (dx * 7.0 - slosh.x * 26) * dt;
+  slosh.vy += (dy * 4.0 - slosh.y * 30) * dt;
   slosh.vx *= Math.exp(-dt * 3.4);
   slosh.vy *= Math.exp(-dt * 4.0);
   slosh.x = Math.max(-0.35, Math.min(0.35, slosh.x + slosh.vx * dt));
   slosh.y = Math.max(-0.2, Math.min(0.2, slosh.y + slosh.vy * dt));
+  // enough tilt and the water goes over the lip
+  lastSpill = Math.max(0, Math.abs(slosh.x) * 3.4 - 0.2);
 }
+
+let lastSpill = 0;
 
 const NO_FACE = {
   x: 0.5, y: 0.5, r: 0, on: 0,
@@ -222,12 +228,13 @@ function frame(t: number) {
 
   if (filter.face) {
     if (fakeFace) {
-      face.x = 0.5;
-      face.y = 0.62;
+      // sway and bob, so slosh-driven effects can be seen without a real head
+      face.x = 0.5 + Math.sin(t / 380) * 0.12;
+      face.y = 0.62 + Math.sin(t / 700) * 0.035;
       face.r = 0.13;
       face.on = 1;
-      face.mouthX = 0.5;
-      face.mouthY = 0.54;
+      face.mouthX = face.x;
+      face.mouthY = face.y - 0.08;
       face.mouthOpen = Math.max(0, Math.sin(t / 500)); // cycles open/closed
       face.eyes = [0.45, 0.67, 0.55, 0.67];
     } else if (tracker.ready) {
@@ -265,6 +272,8 @@ function frame(t: number) {
       mouthOpen: face.mouthOpen,
       dt,
       time: t / 1000,
+      sloshX: slosh.x,
+      spill: lastSpill,
       maskTex: renderer.hasMask ? renderer.maskTex : null,
       texScale: renderer.texScale,
       mirror: facing === "user",
@@ -377,6 +386,7 @@ function updateStats(t: number) {
     `${glCanvas.width}×${glCanvas.height} @${lastDpr.toFixed(2)}x (cap ${dprCap})`,
     `tier ${tier}/${tierCeiling} · msaa ${samples || "off"} · ${hdr ? "hdr" : "ldr"}`,
     `face ${tracker.ready ? "on" : "–"} · seg ${person.ready ? "on" : "–"}`,
+    `slosh ${slosh.x.toFixed(3)} spill ${lastSpill.toFixed(2)} drops ${scene.debug().drops}`,
   ].join("\n");
 }
 

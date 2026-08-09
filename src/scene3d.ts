@@ -5,13 +5,20 @@
 export const FOV_Y = (50 * Math.PI) / 180;
 /** Water surface height inside the dome, in dome-radius units above centre.
  *  The glass shader draws the surface; the scene pops bubbles at it. */
-export const WATERLINE = 0.62;
+/** Resting water level, low enough to leave air under the rim — which is what
+ *  gives the slosh somewhere to go before it spills. */
+export const WATERLINE = 0.3;
 /** Glass/water optics, shared by the bowl shader and everything drawn inside
  *  it. They must match or the fish stop agreeing with the water. */
 export const BOWL_ETA = 0.7;
 export const BOWL_THICK = 0.86; // × bowl radius
-/** Height of the bowl's opening, where the glass meets your neck. */
-export const BOWL_COLLAR = -0.66;
+/** The opening in the top of the bowl, as an ellipse in bowl-radius units:
+ *  centre height, half-width, and the foreshortened half-height. */
+export const BOWL_OPEN_Y = 0.64;
+export const BOWL_OPEN_R = 0.6;
+export const BOWL_OPEN_SQ = 0.2;
+/** Where the gravel settles in the bottom of the bowl. */
+export const BOWL_BED = -0.58;
 /** Saucer height above the face, in face radii. The abducted shader puts the
  *  beam apex here, so the cone lines up with the ship. */
 export const BEAM_APEX = 2.15;
@@ -282,7 +289,11 @@ vec4 throughGlass(vec4 clip) {
   // they pass your face — but eased off near the rim, where the true mapping
   // is so steep it tears a fish into a smear.
   float k = sqrt(d2) / uDomeR;
-  suv -= off * 0.8 * (1.0 - smoothstep(0.55, 0.98, k));
+  // and eased off again inside the opening, where there is no front glass
+  float hd = length(vec2(p.x / (uDomeR * ${BOWL_OPEN_R}),
+                         (p.y - uDomeR * ${BOWL_OPEN_Y}) / (uDomeR * ${BOWL_OPEN_SQ})));
+  float hole = smoothstep(1.03, 0.94, hd);
+  suv -= off * 0.8 * (1.0 - smoothstep(0.55, 0.98, k)) * (1.0 - hole * 0.85);
   clip.xy = (suv - 0.5) * 2.0 * clip.w;
   return clip;
 }
@@ -789,8 +800,18 @@ const TOWERS: Tower[] = (() => {
   return out;
 })();
 
+interface Drop {
+  p: Vec3;
+  v: Vec3;
+  r: number;
+  age: number;
+}
+
 export interface SceneParams {
   mode: "fish" | "saucer" | "city";
+  /** Water surface tilt, and how hard it is currently sloshing. */
+  sloshX?: number;
+  spill?: number;
   headX: number; // canvas uv, y-up
   headY: number;
   headR: number; // scene unit radius, canvas uv-y units
@@ -838,6 +859,7 @@ export class Scene3D {
   private t = 0;
   private boost = 1;
   private bubbles: Bubble[] = [];
+  private drops: Drop[] = [];
   private motes: Mote[] = [];
   private pointData = new Float32Array(0);
   // carried from the opaque pass to the later bubble pass
@@ -1165,6 +1187,37 @@ export class Scene3D {
       });
     }
 
+    // Slosh hard enough and water goes over the rim: droplets launch from the
+    // lip on the side the surface is piling up against, then fall away.
+    const spill = p.spill ?? 0;
+    const side = Math.sign(p.sloshX ?? 0) || 1;
+    if (spill > 0 && Math.random() < p.dt * spill * 150) {
+      const spread = (Math.random() - 0.5) * 0.5;
+      this.drops.push({
+        p: [
+          center[0] + side * BOWL_OPEN_R * R * (0.75 + Math.random() * 0.4),
+          center[1] + BOWL_OPEN_Y * R + (Math.random() - 0.4) * R * 0.1,
+          center[2] + spread * R * 0.5,
+        ],
+        v: [
+          side * R * (0.7 + Math.random() * 1.4) * (0.5 + spill),
+          R * (0.7 + Math.random() * 1.2),
+          spread * R * 0.4,
+        ],
+        r: R * (0.03 + Math.random() * 0.055),
+        age: 0,
+      });
+    }
+    this.drops = this.drops.filter((b) => {
+      b.age += p.dt;
+      b.v[1] -= R * 4.2 * p.dt; // gravity, in bowl radii
+      b.p[0] += b.v[0] * p.dt;
+      b.p[1] += b.v[1] * p.dt;
+      b.p[2] += b.v[2] * p.dt;
+      return b.age < 1.5 && b.p[1] > center[1] - R * 3.0;
+    });
+    if (this.drops.length > 160) this.drops.splice(0, this.drops.length - 160);
+
     // bubbles pop when they reach the water surface, not the top of the glass
     const surfaceY = center[1] + R * WATERLINE;
     this.bubbles = this.bubbles.filter((b) => {
@@ -1308,20 +1361,26 @@ export class Scene3D {
    */
   drawBubbles(sceneTex: WebGLTexture) {
     const gl = this.gl;
-    if (this.bubbles.length === 0) {
+    if (this.bubbles.length === 0 && this.drops.length === 0) {
       this.restoreState();
       return;
     }
     const W = gl.drawingBufferWidth;
     const H = gl.drawingBufferHeight;
 
-    const need = this.bubbles.length * 6;
+    const need = (this.bubbles.length + this.drops.length) * 6;
     if (this.pointData.length < need) this.pointData = new Float32Array(need);
     const d = this.pointData;
     let o = 0;
     for (const b of this.bubbles) {
       const fade = Math.min(1, (1 - b.age / b.life) * 2.5);
       d.set([b.p[0], b.p[1], b.p[2], b.r * 2, this.pending.alpha * fade, 1], o);
+      o += 6;
+    }
+    // spilled water reuses the bubble material — it refracts, so the drops read
+    // as beads of water rather than dots
+    for (const b of this.drops) {
+      d.set([b.p[0], b.p[1], b.p[2], b.r * 2, this.pending.alpha * Math.min(1, (1.5 - b.age) * 2), 1], o);
       o += 6;
     }
 
@@ -1594,6 +1653,11 @@ export class Scene3D {
     gl.drawArrays(gl.POINTS, 0, o / 6);
 
     this.restoreState();
+  }
+
+  /** Live particle counts, for the ?stats readout. */
+  debug() {
+    return { drops: this.drops.length, bubbles: this.bubbles.length };
   }
 
   /** Leave the pipeline how the fullscreen quad pass expects to find it. */
